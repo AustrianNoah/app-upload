@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>App-Upload</title>
+<style>
+:root { color-scheme: light dark; --bg:#f3f5f4; --card:#fff; --text:#17211d; --muted:#5a6862; --line:#d5ddd9; --accent:#0b6b4f; --on:#fff; --err:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111715; --card:#1a2320; --text:#e8efec; --muted:#9caba5; --line:#31403a; --accent:#6fd3ae; --on:#07251b; --err:#ff9d94; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, sans-serif; }
+main { max-width:680px; margin:0 auto; padding:28px 16px 64px; }
+h1 { font-size:1.7rem; line-height:1.2; margin:0 0 20px; }
+h2 { font-size:1.15rem; margin:36px 0 12px; }
+form, .app { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+form { display:grid; gap:16px; }
+label { display:grid; gap:6px; font-weight:600; }
+small, .meta { color:var(--muted); font-weight:400; font-size:.9rem; }
+input, textarea, select { width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:11px 12px; }
+.drop { border:2px dashed var(--line); border-radius:10px; padding:24px 16px; text-align:center; cursor:pointer; overflow-wrap:anywhere; }
+.drop.over, .drop:focus-within { border-color:var(--accent); }
+.drop input { position:absolute; opacity:0; width:1px; height:1px; }
+button, .btn { font:inherit; font-weight:600; border:0; border-radius:8px; padding:12px 18px; min-height:46px; background:var(--accent); color:var(--on); text-decoration:none; text-align:center; cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+.btn.plain { background:none; color:var(--accent); border:1px solid var(--line); }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+progress { width:100%; accent-color:var(--accent); }
+#status { margin:0; } #status:empty { display:none; } #status.err { color:var(--err); }
+#list { display:grid; gap:12px; margin-top:12px; }
+.app h3 { margin:0; font-size:1.05rem; overflow-wrap:anywhere; }
+.app p { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+.actions .btn { flex:1 1 130px; }
+</style>
+</head>
+<body>
+<main>
+<h1>App-Upload</h1>
+<form id="form">
+  <label class="drop" id="drop">
+    <span id="fileName">.apk oder .ipa auswählen</span>
+    <small id="fileInfo">Bis 1 GB</small>
+    <input type="file" id="file">
+  </label>
+  <label>Was ist neu? (optional)
+    <textarea id="notes" rows="2" maxlength="5000"></textarea>
+  </label>
+  <label>GitHub-Token
+    <input type="password" id="token" autocomplete="off" required>
+    <small>Bleibt nur in diesem Tab und geht nur an api.github.com.</small>
+  </label>
+  <progress id="bar" max="1" value="0" hidden></progress>
+  <p id="status" role="status"></p>
+  <button id="send">Hochladen</button>
+</form>
+<h2>Apps</h2>
+<select id="filter" aria-label="Plattform">
+  <option value="">Alle Plattformen</option>
+  <option value="android">Android</option>
+  <option value="ios">iOS</option>
+</select>
+<div id="list"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const MB = 1024 * 1024;
+let data = { repo: '', apps: [] }, file = null, busy = false;
+
+try { $('token').value = sessionStorage.getItem('token') || ''; } catch {}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const size = n => (n / MB).toLocaleString('de', { maximumFractionDigits: 1 }) + ' MB';
+
+function status(text, err) {
+  $('status').textContent = text;
+  $('status').className = err ? 'err' : '';
+}
+
+async function load() {
+  const r = await fetch('api/apps.json?t=' + Date.now(), { cache: 'no-store' });
+  if (!r.ok) throw new Error('Die App-Liste konnte nicht geladen werden.');
+  data = await r.json();
+  render();
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function link(text, href, cls) {
+  const a = el('a', text, cls);
+  a.href = href;
+  return a;
+}
+
+function render() {
+  const wanted = $('filter').value;
+  const apps = data.apps.filter(a => !wanted || a.platform === wanted);
+  $('list').replaceChildren(...apps.map(a => {
+    const card = el('article', '', 'app');
+    card.append(el('h3', a.name));
+    const version = a.version ? `Version ${a.version}${a.build ? ` (${a.build})` : ''}` : a.file;
+    card.append(el('div', [a.platform === 'ios' ? 'iOS' : 'Android', version, size(a.size),
+      new Date(a.uploadedAt).toLocaleDateString('de')].join(', '), 'meta'));
+    if (a.package) card.append(el('div', a.package, 'meta'));
+    if (a.notes) card.append(el('p', a.notes));
+    const actions = el('div', '', 'actions');
+    if (a.platform === 'ios' && a.installUrl) actions.append(link('Installieren', a.installUrl, 'btn'));
+    actions.append(link('Herunterladen', a.downloadUrl, a.platform === 'ios' ? 'btn plain' : 'btn'));
+    card.append(actions);
+    return card;
+  }));
+  if (!apps.length) $('list').append(el('p', 'Noch keine Apps hochgeladen.', 'meta'));
+}
+
+function pick(f) {
+  if (!f || busy) return;
+  if (!/\.(apk|ipa)$/i.test(f.name)) return status('Bitte eine .apk- oder .ipa-Datei wählen.', true);
+  if (f.size > 1024 * MB) return status('Die Datei ist größer als 1 GB. Nutze dafür scripts/upload.sh.', true);
+  file = f;
+  $('fileName').textContent = f.name;
+  $('fileInfo').textContent = size(f.size);
+  status('');
+}
+
+async function github(path, body) {
+  for (let attempt = 0; ; attempt++) {
+    let r;
+    try {
+      r = await fetch(`https://api.github.com/repos/${data.repo}/${path}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + $('token').value.trim(), Accept: 'application/vnd.github+json' },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      if (attempt < 3) { await sleep(2000 * 2 ** attempt); continue; }
+      throw new Error('Keine Verbindung zu GitHub.');
+    }
+    if (r.ok) return r.status === 204 ? null : r.json();
+    if (r.status >= 500 && attempt < 3) { await sleep(2000 * 2 ** attempt); continue; }
+    if (r.status === 401) throw new Error('Das Token ist ungültig oder abgelaufen.');
+    const msg = (await r.json().catch(() => ({}))).message || r.status;
+    if (r.status === 403 || r.status === 404)
+      throw new Error(`GitHub lehnt ab. Hat das Token „Contents: Read and write“ für ${data.repo}? (${msg})`);
+    throw new Error('GitHub meldet: ' + msg);
+  }
+}
+
+const base64 = blob => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => fail(new Error('Die Datei konnte nicht gelesen werden.'));
+  r.readAsDataURL(blob);
+});
+
+async function upload() {
+  const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  if (magic[0] !== 0x50 || magic[1] !== 0x4b) throw new Error('Das ist keine gültige APK- oder IPA-Datei.');
+  const ext = file.name.slice(-4).toLowerCase();
+  const name = (file.name.slice(0, -4).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[.-]+/, '') || 'app') + ext;
+  const id = `app-${Date.now()}-${Math.random().toString(36).slice(2, 8) || 'x'}`;
+  const step = Math.max(8 * MB, Math.ceil(file.size / 60));
+  const tree = [];
+  for (let pos = 0; pos < file.size; pos += step) {
+    status(`Wird hochgeladen: ${Math.round(pos / file.size * 100)} %`);
+    const blob = await github('git/blobs', { encoding: 'base64', content: await base64(file.slice(pos, pos + step)) });
+    tree.push({ path: 'part-' + String(tree.length).padStart(4, '0'), mode: '100644', type: 'blob', sha: blob.sha });
+    $('bar').value = Math.min(1, (pos + step) / file.size);
+  }
+  const t = await github('git/trees', { tree });
+  const c = await github('git/commits', { message: 'Upload ' + name, tree: t.sha, parents: [] });
+  await github('git/refs', { ref: 'refs/heads/upload/' + id, sha: c.sha });
+  await github('dispatches', { event_type: 'app-upload', client_payload: { id, name, size: file.size, notes: $('notes').value.trim() } });
+
+  $('bar').removeAttribute('value');
+  status('Hochgeladen. GitHub veröffentlicht die App, das dauert meist 1 bis 3 Minuten.');
+  for (let i = 0; i < 90; i++) {
+    await sleep(8000);
+    await load().catch(() => {});
+    if (data.apps.some(a => a.tag === id)) return;
+  }
+  throw new Error('Die App ist noch nicht erschienen. Sieh im Repo unter „Actions“ nach.');
+}
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (busy) return;
+  if (!file) return status('Bitte zuerst eine Datei wählen.', true);
+  if (!data.repo) return status('Die App-Liste ist noch nicht geladen. Bitte die Seite neu laden.', true);
+  try { sessionStorage.setItem('token', $('token').value.trim()); } catch {}
+  busy = $('send').disabled = $('file').disabled = true;
+  $('bar').value = 0;
+  $('bar').hidden = false;
+  try {
+    await upload();
+    status('Fertig, die App ist online.');
+    file = null;
+    $('file').value = $('notes').value = '';
+    $('fileName').textContent = '.apk oder .ipa auswählen';
+    $('fileInfo').textContent = 'Bis 1 GB';
+  } catch (err) {
+    status(err.message, true);
+  } finally {
+    busy = $('send').disabled = $('file').disabled = false;
+    $('bar').hidden = true;
+  }
+});
+$('file').addEventListener('change', e => pick(e.target.files[0]));
+$('filter').addEventListener('change', render);
+for (const type of ['dragover', 'dragleave', 'drop']) $('drop').addEventListener(type, e => {
+  e.preventDefault();
+  $('drop').classList.toggle('over', type === 'dragover');
+  if (type === 'drop') pick(e.dataTransfer.files[0]);
+});
+addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
+load().catch(e => status(e.message, true));
+</script>
+</body>
+</html>
